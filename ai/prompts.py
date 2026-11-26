@@ -1,5 +1,5 @@
 """
-Prompt templates for the CYBERLAB AI components.
+Prompt templates for KRYPTON's AI components.
 
 All prompts are stored here — never inline in views — so they can be
 reviewed, versioned and improved by the team without touching the code.
@@ -24,14 +24,14 @@ Le JSON doit suivre EXACTEMENT cette structure :
   "objectives": "string (une ligne par objectif, séparés par \\n)",
   "scenario": "string (histoire/contexte du laboratoire, 3-5 phrases)",
   "hints": "string (2-3 indices, un par ligne, séparés par \\n)",
-  "flag": "string (la réponse attendue, ex: CYBERLAB{...})",
+  "flag": "string (la réponse attendue, ex: KRYPTON{...})",
   "solution": "string (explication pas à pas de la solution)"
 }
 
 Règles :
 - Tout le texte doit être en français.
 - La difficulté et la catégorie DOIVENT être l'une des valeurs exactes listées.
-- Le flag doit être au format CYBERLAB{une_phrase_courte}.
+- Le flag doit être au format KRYPTON{une_phrase_courte}.
 - Ne mets JAMAIS de balises Markdown (pas de ```json, pas de ```).
 - Renvoie uniquement le JSON, rien d'autre.
 """
@@ -60,10 +60,10 @@ def build_lab_prompt(topic, difficulty="EASY", audience="étudiants débutants",
 
 
 # ---------------------------------------------------------------------------
-# SOC agent (Sprint 3 — prepared now, used later)
+# KRAKEN (security alert analysis)
 # ---------------------------------------------------------------------------
 
-SOC_SYSTEM_PROMPT = """Tu es un analyste SOC senior.
+SOC_SYSTEM_PROMPT = """Tu es KRAKEN, un analyste SOC senior.
 On te fournit une alerte de sécurité avec les événements qui l'ont déclenchée.
 Tu analyses, classes et recommandes une réponse.
 

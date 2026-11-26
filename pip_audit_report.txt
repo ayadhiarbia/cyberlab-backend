@@ -1,0 +1,4 @@
+Name   Version ID              Fix Versions
+------ ------- --------------- ------------
+]8;;https://pypi.org/project/pytest/\pytest]8;;\ 8.3.4   ]8;;https://osv.dev/vulnerability/PYSEC-2026-1845\PYSEC-2026-1845]8;;\ 9.0.3
+]8;;https://pypi.org/project/pytest/\pytest]8;;\ 8.3.4   ]8;;https://osv.dev/vulnerability/PYSEC-2026-1845\PYSEC-2026-1845]8;;\ 9.0.3

@@ -8,8 +8,8 @@ class CustomUserAdmin(UserAdmin):
     list_display = ('username', 'email', 'role', 'is_staff', 'is_active')
     list_filter = ('role', 'is_staff', 'is_active')
     fieldsets = UserAdmin.fieldsets + (
-        ('CYBERLAB', {'fields': ('role', 'bio')}),
+        ('KRYPTON', {'fields': ('role', 'bio')}),
     )
     add_fieldsets = UserAdmin.add_fieldsets + (
-        ('CYBERLAB', {'fields': ('role',)}),
+        ('KRYPTON', {'fields': ('role',)}),
     )

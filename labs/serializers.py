@@ -13,7 +13,7 @@ class LabListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'title', 'difficulty', 'difficulty_display',
             'category', 'category_display', 'status', 'source',
-            'created_by_username', 'created_at',
+            'created_by_username', 'created_at', 'docker_image',
         ]
 
 
@@ -26,6 +26,7 @@ class LabSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'title', 'description', 'difficulty', 'category',
             'objectives', 'scenario', 'hints', 'flag', 'solution',
+            'docker_image',
             'status', 'source', 'ai_prompt',
             'created_by', 'created_by_username', 'reviewed_by',
             'created_at', 'updated_at', 'published_at',

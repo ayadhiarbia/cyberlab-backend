@@ -1,31 +1,18 @@
-"""
-Trains a small neural network (MLP) to classify security events into
-one of 6 attack categories.
-
-Pipeline:
-    text  →  TF-IDF vector  →  PyTorch MLP  →  softmax over 6 classes
-
-Artifacts produced:
-    ml/models/event_classifier.pt       (model weights)
-    ml/models/tfidf_vectorizer.pkl      (fitted vectorizer)
-    ml/results/metrics.json             (accuracy, F1, per-class report)
-    ml/results/confusion_matrix.png     (image for slides)
-    ml/results/training_curves.png      (loss & accuracy per epoch)
-"""
+"""Train the five-class NSL-KDD attack-family classifier."""
 
 import json
 import pickle
 from pathlib import Path
 
 import matplotlib
-matplotlib.use("Agg")  # no GUI — save figures to file
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -33,260 +20,244 @@ from sklearn.metrics import (
     f1_score,
 )
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
+if __package__:
+    from .model import NSLKDDClassifier
+    from .nsl_kdd import (
+        CLASS_NAMES,
+        DROPOUT,
+        HIDDEN1,
+        HIDDEN2,
+        LABEL_COLUMN,
+        NUMERICAL_FEATURES,
+    )
+else:
+    from model import NSLKDDClassifier
+    from nsl_kdd import (
+        CLASS_NAMES,
+        DROPOUT,
+        HIDDEN1,
+        HIDDEN2,
+        LABEL_COLUMN,
+        NUMERICAL_FEATURES,
+    )
+
 
 ROOT = Path(__file__).parent
-DATA_FILE = ROOT / "data" / "events_dataset.csv"
+DATA_FILE = ROOT / "data" / "real_data" / "processed_data.csv"
 MODEL_DIR = ROOT / "models"
 RESULTS_DIR = ROOT / "results"
-MODEL_DIR.mkdir(exist_ok=True)
-RESULTS_DIR.mkdir(exist_ok=True)
 
 SEED = 42
 TEST_SIZE = 0.20
-TFIDF_MAX_FEATURES = 3000
 EPOCHS = 30
-BATCH_SIZE = 16
+BATCH_SIZE = 512
 LEARNING_RATE = 0.001
-HIDDEN1 = 128
-HIDDEN2 = 64
-DROPOUT = 0.3
-
-random_state = SEED
-torch.manual_seed(SEED)
-np.random.seed(SEED)
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(f"[device] {device}")
 
 
-# ---------------------------------------------------------------------------
-# 1. Load data
-# ---------------------------------------------------------------------------
-
-print("\n[1/6] Loading dataset...")
-df = pd.read_csv(DATA_FILE)
-print(f"  rows: {len(df)}")
-print(f"  classes: {sorted(df['label'].unique())}")
-
-# Map labels to indices
-classes = sorted(df["label"].unique())
-class_to_idx = {c: i for i, c in enumerate(classes)}
-idx_to_class = {i: c for c, i in class_to_idx.items()}
-df["label_idx"] = df["label"].map(class_to_idx)
-
-print(f"  label map: {class_to_idx}")
-
-
-# ---------------------------------------------------------------------------
-# 2. Split
-# ---------------------------------------------------------------------------
-
-print("\n[2/6] Splitting train/test...")
-X_train_text, X_test_text, y_train, y_test = train_test_split(
-    df["text"].values,
-    df["label_idx"].values,
-    test_size=TEST_SIZE,
-    random_state=random_state,
-    stratify=df["label_idx"].values,
-)
-print(f"  train: {len(X_train_text)}  |  test: {len(X_test_text)}")
-
-
-# ---------------------------------------------------------------------------
-# 3. Vectorize (TF-IDF)
-# ---------------------------------------------------------------------------
-
-print("\n[3/6] Vectorizing with TF-IDF...")
-vectorizer = TfidfVectorizer(
-    max_features=TFIDF_MAX_FEATURES,
-    ngram_range=(1, 2),
-    lowercase=True,
-)
-X_train = vectorizer.fit_transform(X_train_text).toarray().astype(np.float32)
-X_test = vectorizer.transform(X_test_text).toarray().astype(np.float32)
-print(f"  feature dim: {X_train.shape[1]}")
-
-# Save vectorizer — needed at inference time
-with (MODEL_DIR / "tfidf_vectorizer.pkl").open("wb") as f:
-    pickle.dump(vectorizer, f)
-
-
-# ---------------------------------------------------------------------------
-# 4. Build model
-# ---------------------------------------------------------------------------
-
-print("\n[4/6] Building MLP...")
-
-class EventClassifier(nn.Module):
-    def __init__(self, input_dim, num_classes):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(input_dim, HIDDEN1),
-            nn.ReLU(),
-            nn.Dropout(DROPOUT),
-            nn.Linear(HIDDEN1, HIDDEN2),
-            nn.ReLU(),
-            nn.Dropout(DROPOUT),
-            nn.Linear(HIDDEN2, num_classes),
+def main():
+    if not DATA_FILE.is_file():
+        raise FileNotFoundError(
+            f"Processed NSL-KDD data not found: {DATA_FILE}. "
+            "Run ml/prepare_real_data.py first."
         )
 
-    def forward(self, x):
-        return self.net(x)
+    MODEL_DIR.mkdir(exist_ok=True)
+    RESULTS_DIR.mkdir(exist_ok=True)
+    torch.manual_seed(SEED)
+    np.random.seed(SEED)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[device] {device}")
 
+    print("\n[1/5] Loading processed dataset...")
+    data = pd.read_csv(DATA_FILE)
+    if LABEL_COLUMN not in data:
+        raise ValueError(f"Processed dataset must contain a {LABEL_COLUMN!r} column.")
 
-model = EventClassifier(X_train.shape[1], len(classes)).to(device)
-print(model)
+    labels = data[LABEL_COLUMN].astype(str)
+    unknown_classes = sorted(set(labels) - set(CLASS_NAMES))
+    if unknown_classes:
+        raise ValueError(f"Unexpected target classes: {', '.join(unknown_classes)}")
 
+    feature_columns = [column for column in data.columns if column != LABEL_COLUMN]
+    missing_numeric = sorted(set(NUMERICAL_FEATURES) - set(feature_columns))
+    if missing_numeric:
+        raise ValueError(
+            "Processed dataset is missing numerical columns: "
+            + ", ".join(missing_numeric)
+        )
+    if not feature_columns:
+        raise ValueError("The processed dataset contains no features.")
 
-# ---------------------------------------------------------------------------
-# 5. Train
-# ---------------------------------------------------------------------------
+    class_to_idx = {name: index for index, name in enumerate(CLASS_NAMES)}
+    y = labels.map(class_to_idx).to_numpy(dtype=np.int64)
+    X = data[feature_columns].to_numpy(dtype=np.float32)
+    print(f"  rows: {len(data):,}")
+    print(f"  classes: {CLASS_NAMES}")
+    print(f"  features: {X.shape[1]}")
 
-print("\n[5/6] Training...")
-X_train_t = torch.tensor(X_train, dtype=torch.float32)
-y_train_t = torch.tensor(y_train, dtype=torch.long)
-X_test_t = torch.tensor(X_test, dtype=torch.float32)
-y_test_t = torch.tensor(y_test, dtype=torch.long)
+    print("\n[2/5] Splitting and scaling...")
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=TEST_SIZE,
+        random_state=SEED,
+        stratify=y,
+    )
+    numeric_indices = [
+        feature_columns.index(column) for column in NUMERICAL_FEATURES
+    ]
+    scaler = StandardScaler()
+    X_train[:, numeric_indices] = scaler.fit_transform(X_train[:, numeric_indices])
+    X_test[:, numeric_indices] = scaler.transform(X_test[:, numeric_indices])
 
-train_ds = TensorDataset(X_train_t, y_train_t)
-train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
+    with (MODEL_DIR / "scaler.pkl").open("wb") as file:
+        pickle.dump(scaler, file)
 
-criterion = nn.CrossEntropyLoss()
-optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    print("\n[3/5] Building MLP...")
+    model = NSLKDDClassifier(X_train.shape[1], len(CLASS_NAMES)).to(device)
+    train_dataset = TensorDataset(
+        torch.tensor(X_train, dtype=torch.float32),
+        torch.tensor(y_train, dtype=torch.long),
+    )
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(SEED),
+    )
+    X_test_tensor = torch.tensor(X_test, dtype=torch.float32, device=device)
+    y_test_tensor = torch.tensor(y_test, dtype=torch.long, device=device)
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
 
-train_losses = []
-train_accs = []
-test_losses = []
-test_accs = []
+    train_losses = []
+    train_accuracies = []
+    test_losses = []
+    test_accuracies = []
 
-for epoch in range(1, EPOCHS + 1):
-    # ---- train ----
-    model.train()
-    epoch_loss = 0.0
-    correct = 0
-    total = 0
-    for xb, yb in train_loader:
-        xb, yb = xb.to(device), yb.to(device)
-        optimizer.zero_grad()
-        out = model(xb)
-        loss = criterion(out, yb)
-        loss.backward()
-        optimizer.step()
-        epoch_loss += loss.item() * xb.size(0)
-        preds = out.argmax(dim=1)
-        correct += (preds == yb).sum().item()
-        total += xb.size(0)
-    train_losses.append(epoch_loss / total)
-    train_accs.append(correct / total)
+    print("\n[4/5] Training...")
+    for epoch in range(1, EPOCHS + 1):
+        model.train()
+        total_loss = 0.0
+        correct = 0
+        total = 0
+        for batch_features, batch_labels in train_loader:
+            batch_features = batch_features.to(device)
+            batch_labels = batch_labels.to(device)
+            optimizer.zero_grad()
+            logits = model(batch_features)
+            loss = criterion(logits, batch_labels)
+            loss.backward()
+            optimizer.step()
 
-    # ---- eval ----
+            total_loss += loss.item() * batch_features.size(0)
+            correct += (logits.argmax(dim=1) == batch_labels).sum().item()
+            total += batch_labels.size(0)
+
+        train_losses.append(total_loss / total)
+        train_accuracies.append(correct / total)
+
+        model.eval()
+        with torch.no_grad():
+            test_logits = model(X_test_tensor)
+            test_loss = criterion(test_logits, y_test_tensor)
+            test_predictions = test_logits.argmax(dim=1).cpu().numpy()
+        test_losses.append(test_loss.item())
+        test_accuracies.append(accuracy_score(y_test, test_predictions))
+
+        if epoch == 1 or epoch % 5 == 0:
+            print(
+                f"  epoch {epoch:>2}/{EPOCHS} "
+                f"train_loss={train_losses[-1]:.4f} "
+                f"train_acc={train_accuracies[-1]:.4f} "
+                f"test_loss={test_losses[-1]:.4f} "
+                f"test_acc={test_accuracies[-1]:.4f}"
+            )
+
+    print("\n[5/5] Evaluating and saving...")
     model.eval()
     with torch.no_grad():
-        out = model(X_test_t.to(device))
-        loss = criterion(out, y_test_t.to(device))
-        test_losses.append(loss.item())
-        preds = out.argmax(dim=1).cpu().numpy()
-        test_accs.append(accuracy_score(y_test, preds))
+        y_pred = model(X_test_tensor).argmax(dim=1).cpu().numpy()
 
-    if epoch % 5 == 0 or epoch == 1:
-        print(f"  epoch {epoch:>2}/{EPOCHS}  "
-              f"train_loss={train_losses[-1]:.4f}  train_acc={train_accs[-1]:.4f}  "
-              f"test_loss={test_losses[-1]:.4f}  test_acc={test_accs[-1]:.4f}")
+    accuracy = accuracy_score(y_test, y_pred)
+    macro_f1 = f1_score(y_test, y_pred, average="macro", zero_division=0)
+    report = classification_report(
+        y_test,
+        y_pred,
+        labels=list(range(len(CLASS_NAMES))),
+        target_names=CLASS_NAMES,
+        digits=4,
+        zero_division=0,
+    )
+    matrix = confusion_matrix(
+        y_test,
+        y_pred,
+        labels=list(range(len(CLASS_NAMES))),
+    )
+    print(f"\n  Accuracy : {accuracy:.4f}")
+    print(f"  Macro F1 : {macro_f1:.4f}")
+    print(f"\n{report}")
 
+    metrics = {
+        "accuracy": float(accuracy),
+        "macro_f1": float(macro_f1),
+        "classes": CLASS_NAMES,
+        "feature_count": len(feature_columns),
+        "classification_report": classification_report(
+            y_test,
+            y_pred,
+            labels=list(range(len(CLASS_NAMES))),
+            target_names=CLASS_NAMES,
+            digits=4,
+            zero_division=0,
+            output_dict=True,
+        ),
+    }
+    with (RESULTS_DIR / "real_metrics.json").open("w", encoding="utf-8") as file:
+        json.dump(metrics, file, indent=2, ensure_ascii=False)
 
-# ---------------------------------------------------------------------------
-# 6. Evaluate + save artifacts
-# ---------------------------------------------------------------------------
+    figure, axis = plt.subplots(figsize=(8, 7))
+    axis.imshow(matrix, cmap="Blues")
+    axis.set_xticks(range(len(CLASS_NAMES)), CLASS_NAMES, rotation=45, ha="right")
+    axis.set_yticks(range(len(CLASS_NAMES)), CLASS_NAMES)
+    axis.set_xlabel("Predicted")
+    axis.set_ylabel("True")
+    axis.set_title(f"NSL-KDD Confusion Matrix — Accuracy {accuracy:.2%}")
+    for row in range(len(CLASS_NAMES)):
+        for column in range(len(CLASS_NAMES)):
+            axis.text(
+                column,
+                row,
+                str(matrix[row, column]),
+                ha="center",
+                va="center",
+                color="white" if matrix[row, column] > matrix.max() / 2 else "black",
+            )
+    figure.tight_layout()
+    figure.savefig(RESULTS_DIR / "real_confusion_matrix.png", dpi=120)
+    plt.close(figure)
 
-print("\n[6/6] Evaluating...")
-model.eval()
-with torch.no_grad():
-    logits = model(X_test_t.to(device)).cpu().numpy()
-y_pred = logits.argmax(axis=1)
-
-acc = accuracy_score(y_test, y_pred)
-macro_f1 = f1_score(y_test, y_pred, average="macro")
-report = classification_report(
-    y_test, y_pred,
-    target_names=classes,
-    digits=4,
-)
-cm = confusion_matrix(y_test, y_pred)
-
-print(f"\n  Accuracy  : {acc:.4f}")
-print(f"  Macro F1  : {macro_f1:.4f}")
-print("\n" + report)
-
-# --- metrics.json ---
-metrics = {
-    "accuracy": float(acc),
-    "macro_f1": float(macro_f1),
-    "classes": classes,
-    "classification_report": classification_report(
-        y_test, y_pred, target_names=classes, digits=4, output_dict=True
-    ),
-}
-with (RESULTS_DIR / "metrics.json").open("w", encoding="utf-8") as f:
-    json.dump(metrics, f, indent=2, ensure_ascii=False)
-print(f"  → {RESULTS_DIR / 'metrics.json'}")
-
-# --- confusion matrix image ---
-fig, ax = plt.subplots(figsize=(7, 6))
-im = ax.imshow(cm, cmap="Blues")
-ax.set_xticks(range(len(classes)))
-ax.set_yticks(range(len(classes)))
-ax.set_xticklabels(classes, rotation=45, ha="right")
-ax.set_yticklabels(classes)
-ax.set_xlabel("Predicted")
-ax.set_ylabel("True")
-ax.set_title(f"Confusion Matrix — Accuracy {acc:.2%}")
-for i in range(len(classes)):
-    for j in range(len(classes)):
-        ax.text(j, i, str(cm[i, j]), ha="center", va="center",
-                color="white" if cm[i, j] > cm.max() / 2 else "black")
-fig.colorbar(im)
-fig.tight_layout()
-fig.savefig(RESULTS_DIR / "confusion_matrix.png", dpi=120)
-plt.close(fig)
-print(f"  → {RESULTS_DIR / 'confusion_matrix.png'}")
-
-# --- training curves ---
-fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-axes[0].plot(train_losses, label="train")
-axes[0].plot(test_losses, label="test")
-axes[0].set_title("Loss per epoch")
-axes[0].set_xlabel("Epoch")
-axes[0].set_ylabel("CrossEntropy")
-axes[0].legend()
-axes[1].plot(train_accs, label="train")
-axes[1].plot(test_accs, label="test")
-axes[1].set_title("Accuracy per epoch")
-axes[1].set_xlabel("Epoch")
-axes[1].set_ylabel("Accuracy")
-axes[1].legend()
-fig.tight_layout()
-fig.savefig(RESULTS_DIR / "training_curves.png", dpi=120)
-plt.close(fig)
-print(f"  → {RESULTS_DIR / 'training_curves.png'}")
-
-# --- model weights ---
-torch.save(
-    {
-        "state_dict": model.state_dict(),
-        "input_dim": X_train.shape[1],
-        "classes": classes,
+    checkpoint = {
+        "state_dict": model.cpu().state_dict(),
+        "input_dim": len(feature_columns),
+        "classes": CLASS_NAMES,
         "class_to_idx": class_to_idx,
+        "feature_columns": feature_columns,
+        "numerical_features": NUMERICAL_FEATURES,
         "hidden1": HIDDEN1,
         "hidden2": HIDDEN2,
         "dropout": DROPOUT,
-    },
-    MODEL_DIR / "event_classifier.pt",
-)
-print(f"  → {MODEL_DIR / 'event_classifier.pt'}")
+    }
+    model_path = MODEL_DIR / "real_classifier.pt"
+    torch.save(checkpoint, model_path)
+    print(f"  model: {model_path}")
+    print(f"  scaler: {MODEL_DIR / 'scaler.pkl'}")
+    print(f"  metrics: {RESULTS_DIR / 'real_metrics.json'}")
+    print(f"  confusion matrix: {RESULTS_DIR / 'real_confusion_matrix.png'}")
 
-print("\n Training complete.")
+
+if __name__ == "__main__":
+    main()

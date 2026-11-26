@@ -1,3 +1,5 @@
+import logging
+
 from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
@@ -6,11 +8,14 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 
 from .models import Lab, LabSession, LabReview
+from .docker_manager import LabRunner, LabRunnerError
 from .serializers import (
     LabSerializer, LabListSerializer, LabSessionSerializer,
     SubmitFlagSerializer, LabReviewSerializer
 )
 from .permissions import IsTrainerOrAdmin, IsOwnerOrAdmin, CanViewLab
+
+logger = logging.getLogger(__name__)
 
 
 class LabViewSet(viewsets.ModelViewSet):
@@ -103,7 +108,7 @@ class LabViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='start')
     def start(self, request, pk=None):
-        """Start a new session for the current user."""
+        """Start or reuse this user's session and optional Docker lab."""
         lab = self.get_object()
         if lab.status != Lab.Status.PUBLISHED:
             raise ValidationError({"detail": "Ce lab n'est pas publié."})
@@ -111,11 +116,53 @@ class LabViewSet(viewsets.ModelViewSet):
         existing = LabSession.objects.filter(
             lab=lab, user=request.user, status=LabSession.Status.RUNNING
         ).first()
-        if existing:
-            return Response(LabSessionSerializer(existing).data)
+        session = existing or LabSession.objects.create(lab=lab, user=request.user)
 
-        session = LabSession.objects.create(lab=lab, user=request.user)
-        return Response(LabSessionSerializer(session).data, status=status.HTTP_201_CREATED)
+        docker_url = None
+        if lab.docker_image:
+            try:
+                docker_url = LabRunner().start_lab(lab, user_id=request.user.pk)
+            except LabRunnerError as exc:
+                if not existing:
+                    session.status = LabSession.Status.ABANDONED
+                    session.finished_at = timezone.now()
+                    session.save(update_fields=['status', 'finished_at'])
+                return Response(
+                    {"detail": str(exc)},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+        return Response({
+            "session": LabSessionSerializer(session).data,
+            "docker_url": docker_url,
+        }, status=status.HTTP_200_OK if existing else status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='stop')
+    def stop(self, request, pk=None):
+        """Stop the current user's container and abandon their running session."""
+        lab = self.get_object()
+        session = LabSession.objects.filter(
+            lab=lab, user=request.user, status=LabSession.Status.RUNNING
+        ).first()
+        if not session:
+            raise ValidationError({"detail": "Aucune session en cours à arrêter."})
+
+        if lab.docker_image:
+            try:
+                LabRunner().stop_lab(lab, user_id=request.user.pk)
+            except LabRunnerError as exc:
+                return Response(
+                    {"detail": str(exc)},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+        session.status = LabSession.Status.ABANDONED
+        session.finished_at = timezone.now()
+        session.save(update_fields=['status', 'finished_at'])
+        return Response({
+            "detail": "Session arrêtée.",
+            "session": LabSessionSerializer(session).data,
+        })
 
     @action(detail=True, methods=['post'], url_path='submit-flag')
     def submit_flag(self, request, pk=None):
@@ -140,6 +187,15 @@ class LabViewSet(viewsets.ModelViewSet):
             session.score = 100
             session.finished_at = timezone.now()
             session.save()
+            if lab.docker_image:
+                try:
+                    LabRunner().stop_lab(lab, user_id=request.user.pk)
+                except LabRunnerError as exc:
+                    logger.error("Could not stop solved lab container %s: %s", lab.pk, exc)
+                    return Response({
+                        "detail": f"Flag correct, mais l'arrêt du conteneur a échoué : {exc}",
+                        "solved": True,
+                    })
             return Response({"detail": "Flag correct ! Lab terminé.", "solved": True})
         else:
             session.save()

@@ -52,6 +52,7 @@ class Lab(models.Model):
         max_length=255, blank=True,
         help_text="Réponse attendue (le flag).",
     )
+    docker_image = models.CharField(max_length=255, blank=True, null=True)
     solution = models.TextField(
         blank=True, help_text="Explication de la solution (visible après réussite)."
     )

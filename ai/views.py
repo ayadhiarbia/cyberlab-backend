@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from accounts.permissions import IsAdminRole
 from labs.serializers import LabSerializer  # we'll create this next
 from .llm_client import OllamaClient, OllamaError
-from .services import LabGenerator, SOCAgent
+from .services import LabGenerator, KrakenAgent
 
 
 # ---------------------------------------------------------------------------
@@ -20,6 +20,7 @@ def ai_status(request):
     client = OllamaClient()
     available = client.is_available()
     return Response({
+        "assistant": "KRAKEN",
         "ollama_available": available,
         "model": client.model,
         "base_url": client.base_url,
@@ -96,7 +97,7 @@ def generate_lab(request):
 
 
 # ---------------------------------------------------------------------------
-# SOC agent
+# KRAKEN
 # ---------------------------------------------------------------------------
 
 @api_view(['POST'])
@@ -127,7 +128,7 @@ def analyze_alert(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    agent = SOCAgent()
+    agent = KrakenAgent()
     try:
         result = agent.analyze(
             alert_type=request.data['alert_type'],
@@ -136,6 +137,7 @@ def analyze_alert(request):
             target=request.data['target'],
             events=request.data.get('events', []),
         )
+        result['agent'] = 'KRAKEN'
         return Response(result, status=status.HTTP_200_OK)
     except OllamaError as e:
         return Response(

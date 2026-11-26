@@ -21,6 +21,11 @@ ml/data/*.csv
 # VS Code
 .vscode/
 
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
 # OS
 .DS_Store
 Thumbs.db

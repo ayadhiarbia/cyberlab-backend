@@ -1,0 +1,56 @@
+services:
+  # 1. Database Service (PostgreSQL)
+  db:
+    image: postgres:15-alpine
+    container_name: krypton-db
+    restart: always
+    environment:
+      POSTGRES_DB: krypton_db
+      POSTGRES_USER: krypton_user
+      POSTGRES_PASSWORD: krypton_password_2026
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  # 2. Backend Service (Django)
+  backend:
+    build: .
+    container_name: krypton-backend
+    restart: always
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8000"
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgres://krypton_user:krypton_password_2026@db:5432/krypton_db
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - POSTGRES_HOST=db
+    depends_on:
+      - db
+
+  # 3. Frontend Service (React + Nginx)
+  frontend:
+    build: ./frontend
+    container_name: krypton-frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+  # 4. ML Service (PyTorch)
+  ml:
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+    container_name: krypton-ml
+    volumes:
+      - ./ml:/app
+    command: tail -f /dev/null
+
+volumes:
+  postgres_data:

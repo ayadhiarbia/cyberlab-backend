@@ -1,15 +1,4 @@
-"""
-Generates a synthetic — but realistically noisy — dataset of security
-events for training the AI SOC Analyst event classifier.
 
-Compared to a "trivial" synthetic dataset, this version includes:
-  - ambiguous examples (text that could belong to 2 classes)
-  - class imbalance (realistic — attacks are rare, normal traffic is common)
-  - label noise (3% of labels are deliberately wrong — real SOCs are noisy)
-  - varied formats (different log styles, mixed casing, junk characters)
-
-6 classes: BRUTE_FORCE, SQL_INJECTION, XSS, PHISHING, MALWARE, NORMAL
-"""
 
 import csv
 import random

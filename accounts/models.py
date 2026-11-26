@@ -1,23 +1,33 @@
-from django.contrib.auth.models import AbstractUser
-from django.db import models
 import secrets
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth.models import AbstractUser, UserManager as DjangoUserManager
 from django.db import models
 from django.utils import timezone
 
 
+class UserManager(DjangoUserManager):
+    """
+    Custom manager to ensure that createsuperuser always assigns the ADMIN role.
+    """
+    def create_superuser(self, username, email=None, password=None, **extra_fields):
+        extra_fields.setdefault('role', 'ADMIN')
+        return super().create_superuser(username, email, password, **extra_fields)
+
+
 class User(AbstractUser):
     """
-    Custom user model for CYBERLAB.
+    Custom user model for KRYPTON.
     Adds a 'role' field to distinguish Admins, Students and Trainers.
     """
-
     class Role(models.TextChoices):
         ADMIN = 'ADMIN', 'Administrateur'
         STUDENT = 'STUDENT', 'Étudiant'
         TRAINER = 'TRAINER', 'Formateur / Analyste'
+
+    # --- THIS IS THE LINE YOU WERE MISSING ---
+    objects = UserManager()
 
     role = models.CharField(
         max_length=20,
@@ -32,15 +42,10 @@ class User(AbstractUser):
         return f"{self.username} ({self.get_role_display()})"
 
 
-
-
-
-
 class PasswordResetCode(models.Model):
     """
     One-time code sent by email to reset a user's password.
     """
-
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -61,14 +66,9 @@ class PasswordResetCode(models.Model):
     def __str__(self):
         return f"Code for {self.user.username} (used={self.used})"
 
-    # ---------------------------------------------------------------
-    # Helpers
-    # ---------------------------------------------------------------
-
     @classmethod
     def generate_for(cls, user):
         """Create a fresh code for the given user, invalidating previous ones."""
-        # Invalidate all previous unused codes
         cls.objects.filter(user=user, used=False).update(used=True)
 
         code = ''.join(secrets.choice('0123456789') for _ in range(6))
@@ -95,8 +95,3 @@ class PasswordResetCode(models.Model):
     def mark_used(self):
         self.used = True
         self.save(update_fields=['used'])
-
-
-
-
-

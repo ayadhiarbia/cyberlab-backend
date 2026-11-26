@@ -1,5 +1,5 @@
 """
-AI services for CYBERLAB.
+AI services for KRYPTON.
 
 Each service:
   1. Calls the local Ollama server (via ai.llm_client).
@@ -11,6 +11,8 @@ keeps the views thin and makes the AI layer easy to test and reuse.
 """
 
 import logging
+import pickle
+from pathlib import Path
 
 from django.conf import settings
 
@@ -25,6 +27,94 @@ from .prompts import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class RealLogClassifier:
+    """Classify raw NSL-KDD feature rows with the locally trained MLP."""
+
+    def __init__(self, model_path=None, scaler_path=None):
+        import torch
+
+        from ml.model import NSLKDDClassifier
+
+        model_dir = Path(settings.BASE_DIR) / "ml" / "models"
+        self.model_path = Path(model_path) if model_path else model_dir / "real_classifier.pt"
+        self.scaler_path = Path(scaler_path) if scaler_path else model_dir / "scaler.pkl"
+        if not self.model_path.is_file():
+            raise FileNotFoundError(
+                f"NSL-KDD model not found at {self.model_path}. "
+                "Run ml/train_classifier.py first."
+            )
+        if not self.scaler_path.is_file():
+            raise FileNotFoundError(
+                f"NSL-KDD scaler not found at {self.scaler_path}. "
+                "Run ml/train_classifier.py first."
+            )
+
+        checkpoint = torch.load(self.model_path, map_location="cpu")
+        self.classes = checkpoint["classes"]
+        self.feature_columns = checkpoint["feature_columns"]
+        self.numerical_features = checkpoint["numerical_features"]
+        self.categorical_features = ["protocol_type", "service", "flag"]
+
+        with self.scaler_path.open("rb") as scaler_file:
+            self.scaler = pickle.load(scaler_file)
+
+        self.model = NSLKDDClassifier(
+            checkpoint["input_dim"],
+            len(self.classes),
+        )
+        self.model.load_state_dict(checkpoint["state_dict"])
+        self.model.eval()
+        self._torch = torch
+
+    def predict(self, features):
+        """
+        Predict a class from one raw 41-field NSL-KDD feature row.
+
+        Numeric feature positions must be numeric. The protocol_type, service,
+        and flag positions use the original NSL-KDD category strings.
+        """
+        import numpy as np
+        import pandas as pd
+
+        from ml.nsl_kdd import FEATURE_COLUMNS
+
+        if isinstance(features, (str, bytes)) or not hasattr(features, "__len__"):
+            raise ValueError("features must be a sequence of 41 NSL-KDD values.")
+        if len(features) != len(FEATURE_COLUMNS):
+            raise ValueError(
+                f"Expected {len(FEATURE_COLUMNS)} NSL-KDD feature values, "
+                f"received {len(features)}."
+            )
+
+        raw = pd.DataFrame([features], columns=FEATURE_COLUMNS)
+        for column in self.categorical_features:
+            raw[column] = raw[column].astype(str).str.strip().str.lower()
+        try:
+            for column in self.numerical_features:
+                raw[column] = pd.to_numeric(raw[column], errors="raise")
+        except (TypeError, ValueError) as error:
+            raise ValueError("All non-categorical NSL-KDD features must be numeric.") from error
+
+        encoded = pd.get_dummies(raw, columns=self.categorical_features, dtype="uint8")
+        unknown_columns = set(encoded.columns) - set(self.feature_columns)
+        if unknown_columns:
+            raise ValueError(
+                "Input contains categories not present in the training data: "
+                + ", ".join(sorted(unknown_columns))
+            )
+
+        encoded = encoded.reindex(columns=self.feature_columns, fill_value=0)
+        numeric_values = encoded[self.numerical_features].to_numpy(dtype=np.float64)
+        if not np.isfinite(numeric_values).all():
+            raise ValueError("Numeric NSL-KDD features must be finite values.")
+        encoded.loc[:, self.numerical_features] = self.scaler.transform(numeric_values)
+        model_input = self._torch.tensor(encoded.to_numpy(dtype=np.float32))
+
+        with self._torch.no_grad():
+            predicted_index = int(self.model(model_input).argmax(dim=1).item())
+        return self.classes[predicted_index]
 
 
 # ---------------------------------------------------------------------------
@@ -162,12 +252,12 @@ class LabGenerator:
 
 
 # ---------------------------------------------------------------------------
-# SOC agent (Sprint 3 — ready to be wired later)
+# KRAKEN (security alert analysis)
 # ---------------------------------------------------------------------------
 
-class SOCAgent:
+class KrakenAgent:
     """
-    Analyses a security alert with the local LLM and returns structured
+    KRAKEN analyses a security alert with the local LLM and returns structured
     recommendations. The Alert/Incident models will be added in Sprint 2/3,
     so this service currently returns a dict and does not persist anything.
     """

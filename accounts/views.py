@@ -33,7 +33,7 @@ def api_status(request):
     """Public health-check endpoint."""
     return Response({
         "status": "ok",
-        "project": "CYBERLAB",
+        "project": "KRYPTON",
         "message": "Backend opérationnel",
     })
 
@@ -246,13 +246,13 @@ def password_reset_request(request):
     reset_code = PasswordResetCode.generate_for(user)
 
     send_mail(
-        subject="CYBERLAB — Code de réinitialisation du mot de passe",
+        subject="KRYPTON — Code de réinitialisation du mot de passe",
         message=(
             f"Bonjour {user.username},\n\n"
             f"Votre code de réinitialisation est : {reset_code.code}\n\n"
             f"Ce code expire dans {getattr(settings, 'PASSWORD_RESET_CODE_TTL_MINUTES', 15)} minutes.\n"
             f"Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.\n\n"
-            f"— L'équipe CYBERLAB"
+            f"— L'équipe KRYPTON"
         ),
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[user.email],

@@ -11,7 +11,7 @@ class ChallengeListSerializer(serializers.ModelSerializer):
         model = Challenge
         fields = [
             'id', 'title', 'category', 'category_display', 
-            'difficulty', 'difficulty_display', 'points', 'is_active'
+            'difficulty', 'difficulty_display', 'points', 'is_active', 'docker_image'
         ]
 
 
@@ -25,7 +25,8 @@ class ChallengeDetailSerializer(serializers.ModelSerializer):
         # We will hide it from students in the View logic.
         fields = [
             'id', 'title', 'description', 'category', 'category_display',
-            'difficulty', 'points', 'hints', 'flag', 'is_active', 'created_at'
+            'difficulty', 'points', 'hints', 'flag', 'is_active', 'created_at',
+            'docker_image',
         ]
 
 

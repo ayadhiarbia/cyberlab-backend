@@ -1,8 +1,9 @@
 from django.utils import timezone
+from collections.abc import Mapping
 from datetime import timedelta
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 
@@ -17,6 +18,38 @@ from rest_framework.views import APIView
 from django.db.models import Count, Q
 
 
+def run_event_rules(event: SecurityEvent) -> bool:
+    """Create an alert when three or more matching high-severity events occur in five minutes."""
+    if event.severity not in [SecurityEvent.Severity.HIGH, SecurityEvent.Severity.CRITICAL]:
+        return False
+
+    time_threshold = timezone.now() - timedelta(minutes=5)
+    recent_events = SecurityEvent.objects.filter(
+        event_type=event.event_type,
+        source_ip=event.source_ip,
+        severity__in=[SecurityEvent.Severity.HIGH, SecurityEvent.Severity.CRITICAL],
+        timestamp__gte=time_threshold,
+    )
+
+    title = f"Multiple {event.event_type} detected"
+    if recent_events.count() < 3 or Alert.objects.filter(
+        title=title,
+        created_at__gte=time_threshold,
+    ).exists():
+        return False
+
+    alert = Alert.objects.create(
+        title=title,
+        description=(
+            f"Detected {recent_events.count()} {event.event_type} events "
+            f"from {event.source_ip} within 5 minutes."
+        ),
+        severity=event.severity,
+    )
+    alert.events.set(recent_events)
+    return True
+
+
 class SecurityEventViewSet(viewsets.ModelViewSet):
     """
     API to create and view Security Events.
@@ -27,27 +60,33 @@ class SecurityEventViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         event = serializer.save()
-        
-        # --- Simple Rule Engine ---
-        # If this event is HIGH or CRITICAL, check if 3+ similar events happened in the last 5 minutes
-        if event.severity in ['HIGH', 'CRITICAL']:
-            time_threshold = timezone.now() - timedelta(minutes=5)
-            recent_events = SecurityEvent.objects.filter(
-                event_type=event.event_type,
-                source_ip=event.source_ip,
-                severity__in=['HIGH', 'CRITICAL'],
-                timestamp__gte=time_threshold
-            )
-            
-            if recent_events.count() >= 3:
-                # Check if we already created an alert for this exact thing recently
-                if not Alert.objects.filter(title=f"Multiple {event.event_type} detected", created_at__gte=time_threshold).exists():
-                    alert = Alert.objects.create(
-                        title=f"Multiple {event.event_type} detected",
-                        description=f"Detected {recent_events.count()} {event.event_type} events from {event.source_ip} within 5 minutes.",
-                        severity=event.severity
-                    )
-                    alert.events.set(recent_events)
+        run_event_rules(event)
+
+
+class LogIngestView(APIView):
+    """Receive unauthenticated security logs from external services."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        if not isinstance(request.data, Mapping):
+            raise ValidationError({"detail": "Expected a JSON object."})
+
+        fields = ("event_type", "source_ip", "target_asset", "severity", "payload")
+        serializer = SecurityEventSerializer(
+            data={field: request.data[field] for field in fields if field in request.data}
+        )
+        serializer.is_valid(raise_exception=True)
+        event = serializer.save()
+        alert_created = run_event_rules(event)
+        return Response(
+            {
+                "detail": "Log ingested successfully.",
+                "event_id": event.id,
+                "alert_created": alert_created,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class AlertViewSet(viewsets.ModelViewSet):
@@ -89,7 +128,7 @@ class AlertViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='analyze-ai')
     def analyze_ai(self, request, pk=None):
         """Trigger the local LLM to analyze this alert."""
-        from ai.services import SOCAgent
+        from ai.services import KrakenAgent
         from ai.llm_client import OllamaError
 
         alert = self.get_object()
@@ -100,7 +139,7 @@ class AlertViewSet(viewsets.ModelViewSet):
             for e in alert.events.all()
         ]
 
-        agent = SOCAgent()
+        agent = KrakenAgent()
         try:
             analysis = agent.analyze(
                 alert_type=alert.title,
@@ -111,6 +150,7 @@ class AlertViewSet(viewsets.ModelViewSet):
             )
             return Response({
                 "alert_id": alert.id,
+                "ai_agent": "KRAKEN",
                 "ai_analysis": analysis
             }, status=status.HTTP_200_OK)
             

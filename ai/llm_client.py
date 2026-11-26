@@ -20,6 +20,10 @@ class OllamaError(Exception):
     pass
 
 
+class OllamaTimeoutError(OllamaError):
+    """Raised when an Ollama request exceeds its configured timeout."""
+
+
 class OllamaClient:
     """Minimal client for a local Ollama instance."""
 
@@ -73,9 +77,7 @@ class OllamaClient:
                 "sur http://localhost:11434."
             )
         except requests.exceptions.Timeout:
-            raise OllamaError(
-                f"Ollama n'a pas répondu dans les {self.timeout} secondes."
-            )
+            raise OllamaTimeoutError("L'IA a mis trop de temps à répondre.")
 
         if response.status_code != 200:
             raise OllamaError(
